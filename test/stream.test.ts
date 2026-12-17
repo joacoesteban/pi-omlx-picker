@@ -252,6 +252,60 @@ test("a thrown oMLX context-overflow error is normalized like a streamed error e
 	);
 });
 
+test("oMLX prefill memory-guard errors normalize to prompt-too-long overflow", async () => {
+	const cases = [
+		"503 Prefill would require ~20.21 GB peak (current 19.60 GB + KV+SDPA 618.57 MB) but the prefill limit is 19.78 GB. Close other apps to free RAM, or reduce context length.",
+		"503 Prefill context too large for available memory (pre-chunk guard at 6144 tokens, kv_len=67809): predicted peak would exceed prefill safety cap",
+	];
+	for (const raw of cases) {
+		innerStreamModule.queueFactory(async function* () {
+			yield* [] as AssistantMessageEvent[];
+			throw new Error(raw);
+		});
+
+		const events = await collect(
+			streamOmlxOpenAICompletions(
+				OMLX_MODEL,
+				EMPTY_CONTEXT,
+				undefined,
+				5_000,
+				undefined,
+			),
+		);
+		const last = events.at(-1);
+		assert.equal(last?.type, "error");
+		assert.equal(
+			(last as { error: AssistantMessage }).error.errorMessage,
+			`prompt is too long: ${raw}`,
+		);
+	}
+});
+
+test("oMLX mid-prefill memory aborts normalize as retryable 503", async () => {
+	const raw =
+		"oMLX memory guard aborted this request mid-prefill: Request aborted: process memory limit exceeded (usage 21.4 GB, abort threshold (hard watermark) 20.9 GB, dynamic ceiling 21.3 GB).";
+	innerStreamModule.queueFactory(async function* () {
+		yield* [] as AssistantMessageEvent[];
+		throw new Error(raw);
+	});
+
+	const events = await collect(
+		streamOmlxOpenAICompletions(
+			OMLX_MODEL,
+			EMPTY_CONTEXT,
+			undefined,
+			5_000,
+			undefined,
+		),
+	);
+	const last = events.at(-1);
+	assert.equal(last?.type, "error");
+	assert.equal(
+		(last as { error: AssistantMessage }).error.errorMessage,
+		`503 service temporarily unavailable: ${raw}`,
+	);
+});
+
 test("buffered thinking is flushed when the inner stream errors mid-stream", async () => {
 	const partial = blankAssistant();
 	// The reachable data-loss path: thinking is buffered (and clears the
